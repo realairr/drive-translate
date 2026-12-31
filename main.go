@@ -62,8 +62,8 @@ func handler(d drive, token string) http.Handler {
 }
 
 // destination checks a COPY or MOVE before anything at the target is removed:
-// the source must be there and neither path may hold the other. Without this a
-// request that is bound to fail would still send the target to the trash.
+// the source must be there, neither path may hold the other and the config must
+// have the operation. Without this a request that is bound to fail would still send the target to the trash.
 func destination(w http.ResponseWriter, r *http.Request, d drive) (string, bool) {
 	to, err := url.Parse(r.Header.Get("Destination"))
 	if err != nil || to.Path == "" {
@@ -76,7 +76,11 @@ func destination(w http.ResponseWriter, r *http.Request, d drive) (string, bool)
 		http.Error(w, "Source and destination overlap", http.StatusForbidden)
 		return "", false
 	}
-	_, err = d.movable(r.Context(), from)
+	n, err := d.movable(r.Context(), from)
+	if cfg := d.api.cfg; err == nil && (r.Method == "MOVE" && cfg.Move == nil ||
+		r.Method == "COPY" && cfg.Copy == nil && (n.dir || cfg.Upload == nil)) {
+		err = os.ErrPermission
+	}
 	switch {
 	case os.IsNotExist(err):
 		http.Error(w, "Not found", http.StatusNotFound)
