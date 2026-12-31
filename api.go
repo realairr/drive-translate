@@ -61,7 +61,19 @@ func newClient(cfg *config) *client {
 	if cfg.Upload != nil {
 		parallel = max(cfg.Upload.Parallel, 1)
 	}
-	return &client{cfg: cfg, http: &http.Client{Transport: transport}, timeout: replyTimeout, limit: maxReply,
+	// Go drops only Authorization and cookies here, a key may be in any header.
+	redirect := func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		if first := via[0].URL; req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
+			for name := range cfg.Headers {
+				req.Header.Del(name)
+			}
+		}
+		return nil
+	}
+	return &client{cfg: cfg, http: &http.Client{Transport: transport, CheckRedirect: redirect}, timeout: replyTimeout, limit: maxReply,
 		cache: map[string]listing{}, slots: make(chan struct{}, parallel), held: map[string]*held{}, holdFor: holdDelete}
 }
 
