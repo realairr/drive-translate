@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,23 +12,31 @@ import (
 	"time"
 )
 
-// fakeServer is just enough of the API to hold uploads of a root key.
+// row is one entry of the fake server.
+type row = map[string]string
+
+type state struct {
+	User  row   `json:"user"`
+	Files []row `json:"files"`
+}
+
+// fakeServer is just enough of an API that takes uploads in chunks.
 func fakeServer() (*httptest.Server, map[string][]byte) {
 	data := map[string][]byte{}
-	files := []entry{}
+	files := []row{}
 	var mu sync.Mutex
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		p := entry{}
+		p := row{}
 		switch op := strings.TrimPrefix(r.URL.Path, "/"); op {
 		case "state":
-			json.NewEncoder(w).Encode(state{User: entry{"login": "root", "quota": "1000"}, Root: true, Files: files})
+			json.NewEncoder(w).Encode(state{User: row{"quota": "1000"}, Files: files})
 		case "upload":
 			json.NewDecoder(r.Body).Decode(&p)
 			id := "f" + strconv.Itoa(len(files))
-			files = append(files, entry{"id": id, "owner": "root", "parent": p["parent"], "name": p["name"], "size": p["size"], "kind": "upload", "trash": "0", "access": "private", "replaces": p["replaces"]})
-			json.NewEncoder(w).Encode(entry{"id": id})
+			files = append(files, row{"id": id, "parent": p["parent"], "name": p["name"], "size": p["size"], "kind": "upload", "trash": "0", "access": "private", "replaces": p["replaces"]})
+			json.NewEncoder(w).Encode(row{"id": id})
 		case "part", "cancel":
 			id := r.URL.Query().Get("id")
 			if op == "cancel" {
@@ -74,17 +81,29 @@ func fakeServer() (*httptest.Server, map[string][]byte) {
 			}
 			w.Write([]byte("{}"))
 		case "download":
-			http.ServeContent(w, r, "", entryNode(entry{}).when, strings.NewReader(string(data[r.URL.Query().Get("id")])))
+			http.ServeContent(w, r, "", time.Time{}, strings.NewReader(string(data[r.URL.Query().Get("id")])))
 		default:
 			http.Error(w, "unknown", http.StatusBadRequest)
 		}
 	})), data
 }
 
+// testClient uses the storage example, so the example stays right.
+func testClient(t *testing.T, url string) *client {
+	t.Helper()
+	cfg, err := loadConfig("examples/chunks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.URL = url
+	cfg.Roots = map[string]string{"files": "", "public": "listed"}
+	return newClient(cfg)
+}
+
 func TestDrive(t *testing.T) {
 	remote, _ := fakeServer()
 	defer remote.Close()
-	local := httptest.NewServer(handler(drive{newClient(remote.URL, "k")}, "token"))
+	local := httptest.NewServer(handler(drive{testClient(t, remote.URL)}, "token"))
 	defer local.Close()
 	call := func(method, path, token string, body io.Reader, length int64) (int, string) {
 		req, _ := http.NewRequest(method, local.URL+path, body)
@@ -102,18 +121,18 @@ func TestDrive(t *testing.T) {
 	if code, _ := call("PROPFIND", "/", "wrong", nil, 0); code != 401 {
 		t.Fatal("no token", code)
 	}
-	if _, body := call("PROPFIND", "/", "token", nil, 0); !strings.Contains(body, "/public/") || !strings.Contains(body, "/users/") {
+	if _, body := call("PROPFIND", "/", "token", nil, 0); !strings.Contains(body, "/public/") || !strings.Contains(body, "/files/") {
 		t.Fatal("layout", body)
 	}
-	if code, body := call("PUT", "/users/root/a.txt", "token", strings.NewReader("hello"), 5); code != 201 {
+	if code, body := call("PUT", "/files/a.txt", "token", strings.NewReader("hello"), 5); code != 201 {
 		t.Fatal("put", code, body)
 	}
-	if _, body := call("GET", "/users/root/a.txt", "token", nil, 0); body != "hello" {
+	if _, body := call("GET", "/files/a.txt", "token", nil, 0); body != "hello" {
 		t.Fatal("get", body)
 	}
 	// The body ends before the announced length: nothing may appear.
-	call("PUT", "/users/root/cut.txt", "token", strings.NewReader("he"), 50)
-	if code, _ := call("GET", "/users/root/cut.txt", "token", nil, 0); code != 404 {
+	call("PUT", "/files/cut.txt", "token", strings.NewReader("he"), 50)
+	if code, _ := call("GET", "/files/cut.txt", "token", nil, 0); code != 404 {
 		t.Fatal("cut upload became a file", code)
 	}
 	if code, _ := call("DELETE", "/public", "token", nil, 0); code == 204 {
@@ -131,7 +150,7 @@ func TestMacUsesNFS(t *testing.T) {
 func TestOverwriteKeepsTargetOnBadRequest(t *testing.T) {
 	remote, _ := fakeServer()
 	defer remote.Close()
-	local := httptest.NewServer(handler(drive{newClient(remote.URL, "k")}, "token"))
+	local := httptest.NewServer(handler(drive{testClient(t, remote.URL)}, "token"))
 	defer local.Close()
 	call := func(method, path, to string, body string) (int, string) {
 		req, _ := http.NewRequest(method, local.URL+path, strings.NewReader(body))
@@ -148,13 +167,13 @@ func TestOverwriteKeepsTargetOnBadRequest(t *testing.T) {
 		out, _ := io.ReadAll(res.Body)
 		return res.StatusCode, string(out)
 	}
-	const file = "/users/root/a.txt"
+	const file = "/files/a.txt"
 	if code, body := call("PUT", file, "", "hello"); code != 201 {
 		t.Fatal("put", code, body)
 	}
 	for _, c := range []struct{ method, from, to string }{
-		{"MOVE", "/users/root/missing", file},
-		{"COPY", "/users/root/missing", file},
+		{"MOVE", "/files/missing", file},
+		{"COPY", "/files/missing", file},
 		{"COPY", file, file},
 		{"COPY", file, file + "/"},
 		{"MOVE", file, file + "/"},
@@ -193,23 +212,14 @@ func TestReplyLimits(t *testing.T) {
 	}))
 	defer server.Close()
 	defer close(stall)
-	c := newClient(server.URL, "k")
+	c := newClient(&config{URL: server.URL})
 	c.timeout, c.limit = 200*time.Millisecond, 100
 	began := time.Now()
-	if _, err := c.state(t.Context()); err == nil || time.Since(began) > 10*time.Second {
+	if _, err := c.call(t.Context(), op{Request: "GET slow"}, nil); err == nil || time.Since(began) > 10*time.Second {
 		t.Fatal("stalled answer", err)
 	}
-	out := entry{}
-	if err := c.post(t.Context(), "big", nil, &out); err == nil {
+	if _, err := c.call(t.Context(), op{Request: "GET big"}, nil); err == nil {
 		t.Fatal("oversized answer")
-	}
-}
-
-// rclone is started by us and must not receive the key.
-func TestKeyLeavesEnvironment(t *testing.T) {
-	t.Setenv("DRIVE_KEY", "example-testing-only")
-	if key, err := loadKey(); err != nil || key != "example-testing-only" || os.Getenv("DRIVE_KEY") != "" {
-		t.Fatal(err, os.Getenv("DRIVE_KEY"))
 	}
 }
 
@@ -217,10 +227,10 @@ func TestKeyLeavesEnvironment(t *testing.T) {
 func TestParallelChunks(t *testing.T) {
 	remote, data := fakeServer()
 	defer remote.Close()
-	local := httptest.NewServer(handler(drive{newClient(remote.URL, "k")}, "token"))
+	local := httptest.NewServer(handler(drive{testClient(t, remote.URL)}, "token"))
 	defer local.Close()
 	big := strings.Repeat("0123456789abcdef", 3<<20) // 48 MB, six chunks
-	req, _ := http.NewRequest("PUT", local.URL+"/users/root/big", strings.NewReader(big))
+	req, _ := http.NewRequest("PUT", local.URL+"/files/big", strings.NewReader(big))
 	req.Header.Set("Authorization", "Bearer token")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil || res.StatusCode != 201 || string(data["f0"]) != big {
@@ -233,7 +243,7 @@ func TestParallelChunks(t *testing.T) {
 func TestSharedFileKeepsLink(t *testing.T) {
 	remote, _ := fakeServer()
 	defer remote.Close()
-	api := newClient(remote.URL, "k")
+	api := testClient(t, remote.URL)
 	api.holdFor = 300 * time.Millisecond
 	local := httptest.NewServer(handler(drive{api}, "token"))
 	defer local.Close()
@@ -251,49 +261,47 @@ func TestSharedFileKeepsLink(t *testing.T) {
 		res.Body.Close()
 		return res.StatusCode
 	}
-	live := func(name string) entry {
+	find := func(name string) *entry {
 		api.forget()
-		s, err := api.state(t.Context())
+		got, err := api.list(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, e := range s.Files {
-			if e["name"] == name && e["trash"] == "0" && !s.Hidden[e["id"]] {
-				return e
+		for _, e := range got.entries {
+			if e.name == name {
+				return &e
 			}
 		}
 		return nil
 	}
-	share := func() { api.change(t.Context(), "share", entry{}) }
-	const file = "/users/root/a.txt"
+	share := func() { api.change(t.Context(), &op{Request: "POST share"}, nil) }
+	const file = "/files/a.txt"
 
 	call("PUT", file, "", "one")
 	share()
-	if call("DELETE", file, "", "") != 204 || live("a.txt") != nil {
+	if call("DELETE", file, "", "") != 204 || find("a.txt") != nil {
 		t.Fatal("deleted file still shows")
 	}
 	call("PUT", file, "", "two")
-	if e := live("a.txt"); e == nil || e["access"] != "public" {
+	if e := find("a.txt"); e == nil || !e.shared {
 		t.Fatal("delete and write lost the link", e)
 	}
 
-	call("PUT", "/users/root/a.tmp", "", "three")
-	if code := call("MOVE", "/users/root/a.tmp", file, ""); code >= 300 {
+	call("PUT", "/files/a.tmp", "", "three")
+	if code := call("MOVE", "/files/a.tmp", file, ""); code >= 300 {
 		t.Fatal("move", code)
 	}
-	if e := live("a.txt"); e == nil || e["access"] != "public" || e["size"] != "5" || live("a.tmp") != nil {
+	if e := find("a.txt"); e == nil || !e.shared || e.size != 5 || find("a.tmp") != nil {
 		t.Fatal("rename over a shared file lost the link", e)
 	}
 
-	id := live("a.txt")["id"]
 	call("DELETE", file, "", "")
 	time.Sleep(time.Second)
-	api.forget()
-	s, _ := api.state(t.Context())
-	for _, e := range s.Files {
-		if e["id"] == id && e["trash"] == "0" {
-			t.Fatal("held file was never deleted")
-		}
+	api.holdMu.Lock()
+	waiting := len(api.held)
+	api.holdMu.Unlock()
+	if waiting != 0 || find("a.txt") != nil {
+		t.Fatal("held file was never deleted")
 	}
 }
 

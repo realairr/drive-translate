@@ -1,0 +1,29 @@
+{
+  "url": "https://example.com/api/v1",
+  "headers": { "Authorization": "Bearer PUT-YOUR-KEY-HERE" },
+  "mount": "S:",
+  "list": {
+    "request": "POST state",
+    "body": {},
+    "items": "files",
+    "fields": { "id": "id", "parent": "parent", "name": "name", "size": "size", "modified": "touched", "dir": "kind=folder" },
+    "skip": ["trash!=0", "kind=upload"],
+    "link": "access!=private",
+    "quota": "user.quota"
+  },
+  "download": { "request": "GET download?id={id}" },
+  "upload": {
+    "request": "POST upload",
+    "body": { "name": "{name}", "parent": "{parent}", "size": "{size}", "replaces": "{replaces}" },
+    "mode": "chunks",
+    "id": "id",
+    "part": "POST part?id={upload}&offset={offset}&sha={sha256}",
+    "cancel": { "request": "POST cancel", "body": { "id": "{upload}" } },
+    "chunk": 8388608,
+    "parallel": 4
+  },
+  "mkdir": { "request": "POST folder", "body": { "name": "{name}", "parent": "{parent}" } },
+  "move": { "request": "POST move", "body": { "id": "{id}", "parent": "{parent}", "name": "{name}" } },
+  "copy": { "request": "POST copy", "body": { "id": "{id}", "parent": "{parent}", "name": "{name}" } },
+  "delete": { "request": "POST delete", "body": { "id": "{id}" } }
+}

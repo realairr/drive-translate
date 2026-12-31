@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/webdav"
@@ -75,11 +76,7 @@ func destination(w http.ResponseWriter, r *http.Request, d drive) (string, bool)
 		http.Error(w, "Source and destination overlap", http.StatusForbidden)
 		return "", false
 	}
-	if r.Method == "MOVE" {
-		_, err = d.movable(r.Context(), from)
-	} else {
-		err = d.copyable(r.Context(), from)
-	}
+	_, err = d.movable(r.Context(), from)
 	switch {
 	case os.IsNotExist(err):
 		http.Error(w, "Not found", http.StatusNotFound)
@@ -120,39 +117,6 @@ func configFile(name string) (string, error) {
 	return filepath.Join(dir, "drive-translate", name), nil
 }
 
-// saved reads a setting from the config folder, asking for it the first time.
-func saved(name, prompt string) (string, error) {
-	file, err := configFile(name)
-	if err != nil {
-		return "", err
-	}
-	if data, err := os.ReadFile(file); err == nil {
-		return strings.TrimSpace(string(data)), nil
-	}
-	fmt.Print(prompt + ": ")
-	var value string
-	if _, err := fmt.Scanln(&value); err != nil || value == "" {
-		return "", fmt.Errorf("no %s", name)
-	}
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(file, []byte(value+"\n"), 0600); err != nil {
-		return "", err
-	}
-	fmt.Println("Saved to", file)
-	return value, nil
-}
-
-// loadKey takes the API key from DRIVE_KEY or the key file.
-func loadKey() (string, error) {
-	if key := os.Getenv("DRIVE_KEY"); key != "" {
-		os.Unsetenv("DRIVE_KEY") // rclone does not need it and must not inherit it
-		return key, nil
-	}
-	return saved("key", "API key")
-}
-
 // rcloneArgs builds the mount command. macOS uses the built-in NFS client, so
 // it needs no kernel extension.
 func rcloneArgs(system, target, cache string) []string {
@@ -168,67 +132,85 @@ func rcloneArgs(system, target, cache string) []string {
 	return args
 }
 
+const usage = `usage:
+  drive-translate [flags] mount [drive letter or folder]
+  drive-translate [flags] autostart [off]
+  drive-translate [flags] serve`
+
 func run() error {
-	server := flag.String("server", "", "API base URL (asked once and saved)")
+	configPath := flag.String("config", "", "config file (default: config.json in the user config folder)")
 	addr := flag.String("addr", "127.0.0.1:0", "local WebDAV address")
-	cache := flag.String("cache", "5G", "limit of the local rclone cache")
 	rclone := flag.String("rclone", "rclone", "path of the rclone binary")
-	logFile := flag.String("log", "", "write messages to this file")
-	wait := flag.Duration("wait", 0, "keep trying this long while the server is unreachable")
+	background := flag.Bool("background", false, "log to drive.log and wait for the network (used by autostart)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage:\n  drive-translate [flags] mount <drive letter or folder>\n  drive-translate [flags] autostart <drive letter or folder> | off\n  drive-translate [flags] serve")
+		fmt.Fprintln(os.Stderr, usage)
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	mount := flag.Arg(0) == "mount" && flag.NArg() == 2
-	auto := flag.Arg(0) == "autostart" && flag.NArg() == 2
-	if !mount && !auto && !(flag.Arg(0) == "serve" && flag.NArg() == 1) {
+	command := flag.Arg(0)
+	if flag.NArg() > 2 || command != "mount" && command != "autostart" && command != "serve" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if auto && flag.Arg(1) == "off" {
+	if command == "autostart" && flag.Arg(1) == "off" {
 		return autostartOff()
 	}
 	output := os.Stderr
-	if *logFile != "" {
-		f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if *background {
+		file, err := configFile("drive.log")
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		output = f
-		log.SetOutput(f)
+		// Left open on purpose: the final error is written after run returns.
+		if output, err = os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600); err != nil {
+			return err
+		}
+		log.SetOutput(output)
+	}
+	path := *configPath
+	if path == "" {
+		var err error
+		if path, err = configFile("config.json"); err != nil {
+			return err
+		}
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		return err
+	}
+	target := cfg.Mount
+	if command == "mount" && flag.Arg(1) != "" {
+		target = flag.Arg(1)
+	}
+	if command != "serve" && target == "" {
+		return errors.New("no mount point: set \"mount\" in the config or give it after the command")
 	}
 	host, _, err := net.SplitHostPort(*addr)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return fmt.Errorf("-addr must be a loopback address such as 127.0.0.1:8765")
 	}
-	if *server == "" {
-		if *server, err = saved("server", "API base URL (https://...)"); err != nil {
+	api := newClient(cfg)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	d := drive{api}
+	check := func() error { // fail now if the config or key is wrong
+		for _, id := range cfg.Roots {
+			_, err := api.list(ctx, id)
 			return err
 		}
+		return nil
 	}
-	if u, err := url.Parse(*server); err != nil || u.Scheme != "https" && !net.ParseIP(u.Hostname()).IsLoopback() {
-		return fmt.Errorf("-server must use https, the key travels with every request")
-	}
-	key, err := loadKey()
-	if err != nil {
-		return err
-	}
-	api := newClient(*server, key)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	who, err := api.state(ctx) // fail now if the key or address is wrong
+	err = check()
 	// At sign-in the network may not be up yet.
-	for until := time.Now().Add(*wait); errors.As(err, new(*url.Error)) && time.Now().Before(until) && ctx.Err() == nil; {
+	for until := time.Now().Add(10 * time.Minute); *background && errors.As(err, new(*url.Error)) && time.Now().Before(until) && ctx.Err() == nil; {
 		time.Sleep(10 * time.Second)
-		who, err = api.state(ctx)
+		err = check()
 	}
 	if err != nil {
 		return err
 	}
-	if auto {
-		return autostartOn(flag.Arg(1), *server, *cache, *rclone)
+	if command == "autostart" {
+		return autostartOn(*configPath, *rclone)
 	}
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -236,11 +218,11 @@ func run() error {
 	}
 	token := rand.Text()
 	local := "http://" + listener.Addr().String()
-	web := &http.Server{Handler: handler(drive{api}, token)}
+	web := &http.Server{Handler: handler(d, token)}
 	failed := make(chan error, 1)
 	go func() { failed <- web.Serve(listener) }()
-	log.Printf("signed in as %s (public directory: %v)", who.User["login"], who.Root)
-	if !mount {
+	defer api.flush()
+	if command == "serve" {
 		fmt.Printf("WebDAV: %s\nuser: drive\npassword: %s\n", local, token)
 		select {
 		case <-ctx.Done():
@@ -249,13 +231,9 @@ func run() error {
 			return err
 		}
 	}
-	defer api.flush()
-	cmd := exec.CommandContext(ctx, *rclone, rcloneArgs(runtime.GOOS, flag.Arg(1), *cache)...)
+	cmd := exec.CommandContext(ctx, *rclone, rcloneArgs(runtime.GOOS, target, cfg.Cache)...)
 	cmd.Env = append(os.Environ(), "RCLONE_WEBDAV_URL="+local, "RCLONE_WEBDAV_BEARER_TOKEN="+token)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if *logFile != "" {
-		cmd.Stdout, cmd.Stderr = output, output
-	}
+	cmd.Stdout, cmd.Stderr = output, output
 	// Ctrl+C reaches rclone by itself; let it unmount instead of killing it.
 	cmd.Cancel = func() error { return nil }
 	if err := cmd.Run(); err != nil && ctx.Err() == nil {

@@ -2,8 +2,8 @@ package main
 
 // Programs often save by deleting a file and putting the new one in its place,
 // and rclone does the same for a rename onto an existing name. A file with a
-// link therefore waits a moment before it is deleted: if its replacement shows
-// up, the replacement takes over the link.
+// public link therefore waits a moment before it is deleted: if its
+// replacement shows up, the replacement takes over the link.
 
 import (
 	"context"
@@ -24,7 +24,8 @@ type held struct {
 
 func clean(name string) string { return path.Clean("/" + name) }
 
-// hold hides the file now and deletes it unless take comes first.
+// hold hides the file now and deletes it unless take comes first. A delete
+// that fails is tried again: the program was told the file is gone.
 func (c *client) hold(name, id string) {
 	c.holdMu.Lock()
 	defer c.holdMu.Unlock()
@@ -32,7 +33,8 @@ func (c *client) hold(name, id string) {
 		ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 		defer stop()
 		if err := c.release(ctx, name); err != nil {
-			log.Printf("delete %s: %v", name, err)
+			log.Printf("delete %s: %v, trying again", name, err)
+			c.hold(name, id)
 		}
 	})}
 }
@@ -56,8 +58,7 @@ func (c *client) release(ctx context.Context, name string) error {
 	if !ok {
 		return nil
 	}
-	_, err := c.change(ctx, "delete", entry{"id": id})
-	return err
+	return c.change(ctx, c.cfg.Delete, vars{"id": id})
 }
 
 // flush deletes everything still waiting, before the program ends.
@@ -69,19 +70,24 @@ func (c *client) flush() {
 	defer stop()
 	for _, name := range names {
 		if err := c.release(ctx, name); err != nil {
-			log.Printf("delete %s: %v", name, err)
+			log.Printf("NOT deleted %s: %v", name, err)
 		}
 	}
 }
 
-// hide returns the index without the files that wait to be deleted.
-func (c *client) hide(s *state) *state {
+// visible picks the entries of a folder, without those waiting to be deleted.
+func (c *client) visible(entries []entry, parent string) []entry {
 	c.holdMu.Lock()
 	defer c.holdMu.Unlock()
-	out := *s
-	out.Hidden = map[string]bool{}
+	hidden := map[string]bool{}
 	for _, h := range c.held {
-		out.Hidden[h.id] = true
+		hidden[h.id] = true
 	}
-	return &out
+	var out []entry
+	for _, e := range entries {
+		if e.parent == parent && !hidden[e.id] {
+			out = append(out, e)
+		}
+	}
+	return out
 }

@@ -73,35 +73,36 @@ func command(name string, args ...string) error {
 	return nil
 }
 
-// autostartOn mounts target at every sign-in from now on.
-func autostartOn(target, server, cache, rclone string) error {
-	// The background run cannot ask for the key or search a shell's PATH.
-	key, err := configFile("key")
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(key); err != nil {
-		return fmt.Errorf("no saved key: run mount once first, without DRIVE_KEY")
-	}
-	if rclone, err = exec.LookPath(rclone); err != nil {
-		return err
-	}
-	if rclone, err = filepath.Abs(rclone); err != nil {
-		return err
-	}
-	if len(target) != 2 || target[1] != ':' {
-		if target, err = filepath.Abs(target); err != nil {
-			return err
-		}
-	}
+// autostartOn mounts the drive of the config at every sign-in from now on.
+func autostartOn(config, rclone string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	logFile := filepath.Join(filepath.Dir(key), "drive.log")
-	args := []string{self, "-server", server, "-cache", cache, "-rclone", rclone, "-wait", "10m", "-log", logFile, "mount", target}
+	args := []string{self, "-background"}
+	if config != "" {
+		if config, err = filepath.Abs(config); err != nil {
+			return err
+		}
+		args = append(args, "-config", config)
+	}
+	// The background run does not get a shell's PATH on macOS and Linux.
+	if runtime.GOOS != "windows" {
+		if rclone, err = exec.LookPath(rclone); err != nil {
+			return err
+		}
+		if rclone, err = filepath.Abs(rclone); err != nil {
+			return err
+		}
+		args = append(args, "-rclone", rclone)
+	}
+	args = append(args, "mount")
 	if runtime.GOOS == "windows" {
-		err = command("reg", "add", runKey, "/v", "drive-translate", "/t", "REG_SZ", "/d", windowsCommand(args), "/f")
+		line := windowsCommand(args)
+		if len(line) > 260 {
+			return fmt.Errorf("Windows runs at most 260 characters at sign-in, move the program to a shorter path")
+		}
+		err = command("reg", "add", runKey, "/v", "drive-translate", "/t", "REG_SZ", "/d", line, "/f")
 	} else {
 		home, herr := os.UserHomeDir()
 		if herr != nil {
@@ -119,7 +120,7 @@ func autostartOn(target, server, cache, rclone string) error {
 		}
 	}
 	if err == nil {
-		fmt.Println("The drive will be mounted at your next sign-in. Log:", logFile)
+		fmt.Println("The drive will be mounted at your next sign-in.")
 	}
 	return err
 }

@@ -1,0 +1,16 @@
+{
+  "url": "https://example.com/api",
+  "headers": { "Authorization": "Bearer PUT-YOUR-KEY-HERE" },
+  "mount": "R:",
+  "list": {
+    "request": "GET files?folder={parent}",
+    "items": "data",
+    "fields": { "id": "id", "name": "name", "size": "size", "modified": "updated_at", "dir": "type=folder" }
+  },
+  "download": { "request": "GET files/{id}/content" },
+  "upload": { "request": "POST files", "mode": "multipart", "field": "file", "body": { "folder": "{parent}" } },
+  "overwrite": "delete-old",
+  "mkdir": { "request": "POST folders", "body": { "name": "{name}", "parent": "{parent}" } },
+  "move": { "request": "PATCH files/{id}", "body": { "name": "{name}", "folder": "{parent}" } },
+  "delete": { "request": "DELETE files/{id}" }
+}
