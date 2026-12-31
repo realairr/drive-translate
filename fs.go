@@ -144,6 +144,10 @@ func (d drive) RemoveAll(ctx context.Context, name string) error {
 		return os.ErrPermission
 	}
 	if n.shared && !n.dir {
+		// Another file of this name may be waiting already.
+		if err := d.api.release(ctx, clean(name)); err != nil {
+			return err
+		}
 		d.api.hold(clean(name), n.id)
 		return nil
 	}

@@ -7,8 +7,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"maps"
+	"net/http"
 	"path"
 	"slices"
 	"time"
@@ -25,7 +27,8 @@ type held struct {
 func clean(name string) string { return path.Clean("/" + name) }
 
 // hold hides the file now and deletes it unless take comes first. A delete
-// that fails is tried again: the program was told the file is gone.
+// that fails is tried again: the program was told the file is gone. If the
+// server refuses it, the file shows up again instead of staying there unseen.
 func (c *client) hold(name, id string) {
 	c.holdMu.Lock()
 	defer c.holdMu.Unlock()
@@ -33,6 +36,11 @@ func (c *client) hold(name, id string) {
 		ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 		defer stop()
 		if err := c.release(ctx, name); err != nil {
+			var status *statusError
+			if errors.As(err, &status) && status.code < 500 && status.code != http.StatusTooManyRequests {
+				log.Printf("NOT deleted %s: %v", name, err)
+				return
+			}
 			log.Printf("delete %s: %v, trying again", name, err)
 			c.hold(name, id)
 		}

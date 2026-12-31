@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // An operation the config does not have must not cost the file at the target.
@@ -86,5 +89,53 @@ func TestKeyStaysWithItsHost(t *testing.T) {
 	}
 	if leaked != "" || kept != "secret" {
 		t.Fatalf("other host got %q, own host %q", leaked, kept)
+	}
+}
+
+// A deleted file with a public link must really go away, or show up again.
+func TestHeldFilesDoNotStayHidden(t *testing.T) {
+	rows := []row{
+		{"id": "one", "name": "a.txt", "size": "1", "kind": "file", "trash": "0", "access": "public"},
+		{"id": "two", "name": "a.txt", "size": "1", "kind": "file", "trash": "0", "access": "public"},
+		{"id": "locked", "name": "b.txt", "size": "1", "kind": "file", "trash": "0", "access": "public"},
+	}
+	var mu sync.Mutex
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/state" {
+			json.NewEncoder(w).Encode(state{User: row{}, Files: rows})
+			return
+		}
+		p := row{}
+		json.NewDecoder(r.Body).Decode(&p)
+		if p["id"] == "locked" {
+			http.Error(w, "read-only key", http.StatusForbidden)
+			return
+		}
+		for _, f := range rows {
+			if f["id"] == p["id"] {
+				f["trash"] = "1"
+			}
+		}
+		w.Write([]byte("{}"))
+	}))
+	defer remote.Close()
+	api := testClient(t, remote.URL)
+	api.holdFor = 50 * time.Millisecond
+	d, ctx := drive{api}, context.Background()
+	for _, name := range []string{"/files/a.txt", "/files/a.txt", "/files/b.txt"} {
+		if err := d.RemoveAll(ctx, name); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+	mu.Lock()
+	if rows[0]["trash"] != "1" || rows[1]["trash"] != "1" {
+		t.Error("a file of the same name was forgotten", rows)
+	}
+	mu.Unlock()
+	if _, err := d.Stat(ctx, "/files/b.txt"); err != nil {
+		t.Error("the server kept the file but the drive hides it:", err)
 	}
 }
