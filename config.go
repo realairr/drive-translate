@@ -112,11 +112,13 @@ func loadConfig(path string) (*config, error) {
 
 type vars map[string]string
 
+// expand fills the placeholders in one pass: a file may be called "{size}".
 func (v vars) expand(s string) string {
+	var pairs []string
 	for name, value := range v {
-		s = strings.ReplaceAll(s, "{"+name+"}", value)
+		pairs = append(pairs, "{"+name+"}", value)
 	}
-	return s
+	return strings.NewReplacer(pairs...).Replace(s)
 }
 
 // target turns a request template into a method and a relative URL. Query
