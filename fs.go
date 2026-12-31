@@ -22,8 +22,9 @@ type sizeKey struct{} // context value: Content-Length of the PUT being served
 // node is a place in the tree the drive shows.
 type node struct {
 	entry
-	fixed bool // the top and the root folders: cannot be renamed or removed
-	top   bool // only holds the root folders, nothing can be put into it
+	fixed bool   // the top and the root folders: cannot be renamed or removed
+	top   bool   // only holds other folders of "roots", nothing can be put into it
+	under string // of a top folder: the start of the root names inside it
 }
 
 type drive struct{ api *client }
@@ -32,8 +33,21 @@ type drive struct{ api *client }
 func (d drive) children(ctx context.Context, dir node) ([]node, error) {
 	var out []node
 	if dir.top {
-		for name, id := range d.api.cfg.Roots {
-			out = append(out, node{entry: entry{id: id, name: name, dir: true}, fixed: true})
+		added := map[string]bool{}
+		for root, id := range d.api.cfg.Roots {
+			rest, ok := strings.CutPrefix(root, dir.under)
+			name, deeper, _ := strings.Cut(rest, "/")
+			if !ok || added[name] {
+				continue
+			}
+			added[name] = true
+			n := node{entry: entry{name: name, dir: true}, fixed: true}
+			if deeper == "" {
+				n.id = id
+			} else {
+				n.top, n.under = true, dir.under+name+"/"
+			}
+			out = append(out, n)
 		}
 		slices.SortFunc(out, func(a, b node) int { return strings.Compare(a.name, b.name) })
 		return out, nil
@@ -42,10 +56,14 @@ func (d drive) children(ctx context.Context, dir node) ([]node, error) {
 	if err != nil {
 		return nil, err
 	}
+	mounted := map[string]bool{} // a folder named in "roots" shows only there
+	for _, id := range d.api.cfg.Roots {
+		mounted[id] = id != ""
+	}
 	seen := map[string]bool{}
 	for _, e := range got.entries {
 		// Two entries with one name: the drive shows the first.
-		if !seen[e.name] {
+		if !seen[e.name] && !mounted[e.id] {
 			seen[e.name] = true
 			out = append(out, node{entry: e})
 		}

@@ -42,7 +42,7 @@ Flags go before the command: `-config file.json`, `-addr`, `-rclone`.
 | `headers` | sent with every request, usually `Authorization` |
 | `mount` | drive letter or folder |
 | `cache` | size limit of the local cache, default `5G` |
-| `roots` | optional top folders, `{"name": "parent ID"}` |
+| `roots` | optional fixed folders, `{"name": "parent ID"}`; `a/b` nests them, and a folder listed here shows only here |
 | `list` | required. `request`, `items` (path to the array), `fields` (`id`, `name`, `parent`, `size`, `modified`, `dir`), `skip`, `link`, `quota` |
 | `download` | required. `request`; byte ranges are used when the server has them |
 | `upload` | `mode`: `raw` (the body is the file), `multipart` (`field`, `body`) or `chunks` (`id`, `part`, `cancel`, `chunk`, `parallel`) |

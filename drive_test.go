@@ -317,3 +317,35 @@ func TestStartupFiles(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Root names with slashes make a tree, and a folder mounted there leaves its
+// usual place.
+func TestNestedRoots(t *testing.T) {
+	remote, _ := fakeServer()
+	defer remote.Close()
+	api := testClient(t, remote.URL)
+	d := drive{api}
+	api.cfg.Roots = map[string]string{"s/users/me": "", "s/public": "listed", "s/kept": "f0"}
+	if err := api.change(t.Context(), &op{Request: "POST upload", Body: map[string]any{"name": "kept", "size": "0"}}, vars{}); err != nil {
+		t.Fatal(err)
+	}
+	api.change(t.Context(), &op{Request: "POST part?id=f0&offset=0"}, vars{})
+	names := func(path string) string {
+		n, err := d.find(t.Context(), path)
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		inside, _ := d.children(t.Context(), n)
+		var out []string
+		for _, c := range inside {
+			out = append(out, c.name)
+		}
+		return strings.Join(out, " ")
+	}
+	if names("/") != "s" || names("/s") != "kept public users" || names("/s/users") != "me" || names("/s/users/me") != "" {
+		t.Fatal(names("/"), "|", names("/s"), "|", names("/s/users/me"))
+	}
+	if _, err := d.movable(t.Context(), "/s/users"); err == nil {
+		t.Fatal("a folder of the layout can be moved")
+	}
+}

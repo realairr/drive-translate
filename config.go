@@ -85,6 +85,13 @@ func parseConfig(data []byte) (*config, error) {
 			return nil, fmt.Errorf("upload mode %q", up.Mode)
 		}
 	}
+	for name := range c.Roots {
+		for other := range c.Roots {
+			if len(c.Roots) > 1 && (name == "" || strings.HasPrefix(other, name+"/")) {
+				return nil, fmt.Errorf("roots: %q cannot hold %q", name, other)
+			}
+		}
+	}
 	if len(c.Roots) == 0 {
 		c.Roots = map[string]string{"": ""}
 	}
