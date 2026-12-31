@@ -65,9 +65,10 @@ read-only. Not covered: request signing (S3) and OAuth token refresh.
 
 - Saving over a file sends `{replaces}`, so a server can keep its link and put
   the old version in its trash.
-- A file that matches `link` is hidden at once but deleted only 15 seconds later: programs that save through a temporary file
-  delete the original first, and this way the new version keeps the link.
-  Renaming the original away as a backup still takes the link with it.
+- A file that matches `link` is hidden at once but deleted only 15 seconds
+  later: programs that save through a temporary file delete the original first,
+  and this way the new version keeps the link. Renaming the original away as a
+  backup still takes the link with it.
 - Uploads need a `Content-Length`, so a broken transfer never replaces a file
   with half of it.
 - Symbolic links, permissions and modification times are not stored.
